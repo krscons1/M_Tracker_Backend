@@ -1,0 +1,136 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<div class="row">
+    <!-- Calendar Section -->
+    <div class="col-md-8">
+        <div class="card mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0">Calendar</h5>
+                <div>
+                    <a href="?week={{ current_week_start|date:'Y-m-d'|add:'-7' }}" class="btn btn-sm btn-outline-secondary me-2">
+                        <i class="bi bi-chevron-left"></i>
+                    </a>
+                    <span>{{ current_week_start|date:'M j' }} - {{ current_week_end|date:'M j, Y' }}</span>
+                    <a href="?week={{ current_week_start|date:'Y-m-d'|add:'7' }}" class="btn btn-sm btn-outline-secondary ms-2">
+                        <i class="bi bi-chevron-right"></i>
+                    </a>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="row g-0 text-center bg-light">
+                    <div class="col p-2 border">Mon</div>
+                    <div class="col p-2 border">Tue</div>
+                    <div class="col p-2 border">Wed</div>
+                    <div class="col p-2 border">Thu</div>
+                    <div class="col p-2 border">Fri</div>
+                    <div class="col p-2 border">Sat</div>
+                    <div class="col p-2 border">Sun</div>
+                </div>
+                <div class="row g-0">
+                    {% for day, tasks in calendar_data.items %}
+                    <div class="col calendar-day">
+                        <div class="fw-bold mb-2">{{ day|slice:":3" }}, {{ day|slice:"8:10"|add:0 }}</div>
+                        <div class="day-tasks">
+                            {% if tasks %}
+                                {% for task in tasks %}
+                                <div class="small mb-1 p-1 bg-light rounded" data-bs-toggle="modal" data-bs-target="#taskModal" 
+                                     data-task='{{ task|safe }}'>
+                                    <div class="d-flex justify-content-between">
+                                        <span class="text-truncate" style="max-width: 80%;">{{ task.title }}</span>
+                                        <small class="text-muted">{{ task.start_time|slice:"11:16" }}</small>
+                                    </div>
+                                </div>
+                                {% endfor %}
+                            {% else %}
+                                <div class="text-muted small">No tasks</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Notifications Section -->
+    <div class="col-md-4">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0">Notifications</h5>
+                <a href="?refresh=1" class="btn btn-sm btn-outline-primary">
+                    <i class="bi bi-arrow-clockwise"></i>
+                </a>
+            </div>
+            <div class="card-body">
+                <div id="notifications-container">
+                    {% if notifications %}
+                        {% for notification in notifications %}
+                        <div class="alert alert-{{ notification.type }} notification">
+                            <div class="d-flex justify-content-between">
+                                <div>{{ notification.message }}</div>
+                                <small class="text-muted">{{ notification.timestamp|slice:":16"|replace:"T", " " }}</small>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    {% else %}
+                        <div class="text-muted text-center py-3">No notifications to display</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Task Details Modal -->
+<div class="modal fade" id="taskModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Task Details</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body" id="task-details">
+                <!-- Task details will be inserted here by JavaScript -->
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // Task modal functionality
+    document.addEventListener('DOMContentLoaded', function() {
+        const taskModal = document.getElementById('taskModal');
+        if (taskModal) {
+            taskModal.addEventListener('show.bs.modal', function(event) {
+                const button = event.relatedTarget;
+                const task = JSON.parse(button.getAttribute('data-task'));
+                const modalBody = taskModal.querySelector('.modal-body');
+                
+                // Format dates
+                const formatDate = (dateString) => {
+                    if (!dateString) return 'N/A';
+                    const date = new Date(dateString);
+                    return date.toLocaleString();
+                };
+                
+                // Build the task details HTML
+                modalBody.innerHTML = `
+                    <h6>${task.title || 'No title'}</h6>
+                    ${task.project ? `<p class="mb-1"><strong>Project:</strong> ${task.project.name || 'N/A'}</p>` : ''}
+                    <p class="mb-1"><strong>Status:</strong> ${task.status || 'N/A'}</p>
+                    <p class="mb-1"><strong>Start:</strong> ${formatDate(task.start_time)}</p>
+                    ${task.end_time ? `<p class="mb-1"><strong>End:</strong> ${formatDate(task.end_time)}</p>` : ''}
+                    ${task.duration_hours ? `<p class="mb-1"><strong>Duration:</strong> ${task.duration_hours} hours</p>` : ''}
+                    ${task.notes ? `<div class="mt-3"><strong>Notes:</strong><p class="mt-1">${task.notes}</p></div>` : ''}
+                `;
+            });
+        }
+    });
+</script>
+{% endblock %}

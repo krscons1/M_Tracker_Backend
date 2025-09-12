@@ -122,6 +122,13 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/4.2/howto/static-files/
 
 STATIC_URL = 'static/'
+STATICFILES_DIRS = [
+    BASE_DIR / "core/static",
+]
+
+# Media files (user-uploaded files)
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
@@ -134,3 +141,32 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [],
     'DEFAULT_PERMISSION_CLASSES': [],
 }
+
+# Login settings
+LOGIN_REDIRECT_URL = '/'
+LOGOUT_REDIRECT_URL = '/'
+
+import os
+if os.environ.get('ENVIRONMENT') != 'production':
+    # Allow all hosts for development
+    ALLOWED_HOSTS = ['*']
+    
+    # Enable debug toolbar if installed
+    try:
+        import debug_toolbar
+        INSTALLED_APPS += ['debug_toolbar']
+        MIDDLEWARE.insert(0, 'debug_toolbar.middleware.DebugToolbarMiddleware')
+        INTERNAL_IPS = ['127.0.0.1']
+    except ImportError:
+        pass
+    
+    # Enable static file serving during development
+    STATICFILES_DIRS = [
+        os.path.join(BASE_DIR, 'core/static'),
+    ]
+    
+    # Enable media file serving during development
+    from django.conf.urls.static import static
+    urlpatterns = []
+    urlpatterns += static(MEDIA_URL, document_root=MEDIA_ROOT)
+    urlpatterns += static(STATIC_URL, document_root=BASE_DIR / 'static')

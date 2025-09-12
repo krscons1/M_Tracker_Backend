@@ -1,9 +1,10 @@
-from rest_framework import viewsets, status
+from rest_framework import viewsets, status, mixins
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from django.db.models import Sum, F, Q, Count
+from rest_framework.permissions import AllowAny
+from django.db.models import Q, Sum, Count
 from django.utils import timezone
-from datetime import timedelta
+from datetime import timedelta, datetime
 
 from .models import Client, Project, Tag, Task
 from .serializers import (
@@ -16,6 +17,7 @@ class ClientViewSet(viewsets.ModelViewSet):
     """API endpoint for managing clients."""
     queryset = Client.objects.all().order_by('name')
     serializer_class = ClientSerializer
+    permission_classes = [AllowAny]  # Temporary for development
 
 
 class ProjectViewSet(viewsets.ModelViewSet):
@@ -23,6 +25,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
     queryset = Project.objects.select_related('client').order_by('name')
     serializer_class = ProjectSerializer
     filterset_fields = ['client']
+    permission_classes = [AllowAny]  # Temporary for development
 
 
 class TagViewSet(viewsets.ModelViewSet):
@@ -31,13 +34,15 @@ class TagViewSet(viewsets.ModelViewSet):
     serializer_class = TagSerializer
     lookup_field = 'name'
     lookup_value_regex = '[^/]+'  # Allow any character except /
+    permission_classes = [AllowAny]  # Temporary for development
 
 
 class TaskViewSet(viewsets.ModelViewSet):
     """API endpoint for managing tasks and time tracking."""
     queryset = Task.objects.select_related('project__client').prefetch_related('tags')
-    filterset_fields = ['project', 'project__client', 'tags']
-
+    filterset_fields = ['project', 'project__client', 'tags', 'status']
+    permission_classes = [AllowAny]  # Temporary for development
+    
     def get_serializer_class(self):
         if self.action == 'start':
             return TaskStartSerializer
@@ -59,119 +64,302 @@ class TaskViewSet(viewsets.ModelViewSet):
             
         return queryset.order_by('-start_time')
 
-    @action(detail=False, methods=['post'])
-    def start(self, request):
-        """Start a new task."""
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        task = serializer.save()
+    @action(detail=True, methods=['post'])
+    def start(self, request, pk=None):
+        """Start a task."""
+        task = self.get_object()
+        
+        if task.status == Task.Status.ACTIVE:
+            return Response(
+                {'detail': 'Task is already active'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+            
+        if task.status == Task.Status.COMPLETED:
+            return Response(
+                {'detail': 'Cannot start a completed task'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+            
+        task.start()
         return Response(
             TaskSerializer(task, context={'request': request}).data,
-            status=status.HTTP_201_CREATED
+            status=status.HTTP_200_OK
         )
 
     @action(detail=True, methods=['post'])
     def stop(self, request, pk=None):
         """Stop a running task."""
         task = self.get_object()
-        if task.end_time:
+        
+        if task.status != Task.Status.ACTIVE:
             return Response(
-                {'detail': 'Task is already stopped.'},
+                {'detail': 'Task is not active'},
                 status=status.HTTP_400_BAD_REQUEST
             )
             
-        serializer = self.get_serializer(task, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        task = serializer.save()
-        task.stop()  # This will set end_time and calculate duration
-        
-        return Response(TaskSerializer(task, context={'request': request}).data)
+        task.stop()
+        return Response(
+            TaskSerializer(task, context={'request': request}).data,
+            status=status.HTTP_200_OK
+        )
 
     @action(detail=False, methods=['get'])
     def active(self, request):
-        """Get the currently active task, if any."""
-        active_task = self.get_queryset().filter(end_time__isnull=True).first()
-        if not active_task:
-            return Response({'detail': 'No active task found.'}, status=status.HTTP_404_NOT_FOUND)
+        """Get all active tasks."""
+        active_tasks = self.get_queryset().filter(status=Task.Status.ACTIVE)
+        page = self.paginate_queryset(active_tasks)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
             
-        serializer = self.get_serializer(active_task)
+        serializer = self.get_serializer(active_tasks, many=True)
         return Response(serializer.data)
 
 
 class ReportViewSet(viewsets.ViewSet):
     """API endpoint for generating reports."""
+    permission_classes = [AllowAny]  # Temporary for development
     
-    def _get_date_range(self, days=7):
-        """Helper method to get date range for reports."""
-        end_date = timezone.now().date()
-        start_date = end_date - timedelta(days=days-1)
-        return start_date, end_date
-    
-    @action(detail=False, methods=['get'])
-    def daily(self, request):
-        """Get hours tracked per day."""
-        start_date, end_date = self._get_date_range(30)  # Last 30 days
+    def list(self, request):
+        """Get summary report."""
+        from_date = request.query_params.get('start')
+        to_date = request.query_params.get('end')
+        project_id = request.query_params.get('project_id')
+        client_id = request.query_params.get('client_id')
         
-        # Get daily totals
-        daily_totals = Task.objects.filter(
-            start_time__date__range=(start_date, end_date)
-        ).values('start_time__date').annotate(
-            total_duration=Sum('duration')
-        ).order_by('start_time__date')
+        # Build base queryset with date filtering
+        tasks = Task.objects.filter(status=Task.Status.STOPPED)
         
-        return Response(daily_totals)
-    
-    @action(detail=False, methods=['get'])
-    def weekly(self, request):
-        """Get hours tracked per week."""
-        start_date, end_date = self._get_date_range(90)  # Last 90 days
+        if from_date:
+            tasks = tasks.filter(end_time__date__gte=from_date)
+        if to_date:
+            tasks = tasks.filter(end_time__date__lte=to_date)
+        if project_id:
+            tasks = tasks.filter(project_id=project_id)
+        if client_id:
+            tasks = tasks.filter(project__client_id=client_id)
         
-        # Get weekly totals
-        weekly_totals = Task.objects.filter(
-            start_time__date__range=(start_date, end_date)
-        ).extra({
-            'week': "date_trunc('week', start_time)"
-        }).values('week').annotate(
-            total_duration=Sum('duration')
-        ).order_by('week')
+        # Calculate summary data
+        today = timezone.now().date()
+        week_ago = today - timedelta(days=7)
         
-        return Response(weekly_totals)
-    
-    @action(detail=False, methods=['get'])
-    def by_project(self, request):
-        """Get hours tracked by project."""
-        project_totals = Task.objects.values(
-            'project__name'
-        ).annotate(
-            total_duration=Sum('duration')
-        ).filter(
-            total_duration__isnull=False
-        ).order_by('-total_duration')
+        today_tasks = tasks.filter(end_time__date=today)
+        weekly_tasks = tasks.filter(end_time__date__gte=week_ago)
         
-        return Response(project_totals)
-    
-    @action(detail=False, methods=['get'])
-    def by_client(self, request):
-        """Get hours tracked by client."""
-        client_totals = Task.objects.values(
-            'project__client__name'
-        ).annotate(
-            total_duration=Sum('duration')
-        ).filter(
-            total_duration__isnull=False
-        ).order_by('-total_duration')
+        today_hours = round(sum(t.duration_hours for t in today_tasks), 2)
+        weekly_hours = round(sum(t.duration_hours for t in weekly_tasks), 2)
         
-        return Response(client_totals)
+        # Find most active project
+        project_stats = tasks.values('project__id', 'project__name')\
+            .annotate(total_hours=Sum('duration') / 3600.0)\
+            .order_by('-total_hours').first()
+            
+        most_active_project = None
+        if project_stats:
+            most_active_project = {
+                'id': project_stats['project__id'],
+                'name': project_stats['project__name'],
+                'hours': round(project_stats['total_hours'], 2)
+            }
+            
+        return Response({
+            'today_hours': today_hours,
+            'weekly_hours': weekly_hours,
+            'most_active_project': most_active_project
+        })
     
     @action(detail=False, methods=['get'])
-    def by_tag(self, request):
-        """Get hours tracked by tag."""
-        tag_totals = Task.tags.through.objects.values(
-            'tag__name'
-        ).annotate(
-            total_duration=Sum('task__duration')
-        ).filter(
-            total_duration__isnull=False
-        ).order_by('-total_duration')
+    def activity(self, request):
+        """Get recent activity."""
+        limit = int(request.query_params.get('limit', 20))
+        project_id = request.query_params.get('project_id')
+        client_id = request.query_params.get('client_id')
+        tag_id = request.query_params.get('tag_id')
+        from_date = request.query_params.get('start')
+        to_date = request.query_params.get('end')
         
-        return Response(tag_totals)
+        tasks = Task.objects.select_related('project', 'project__client')\
+            .prefetch_related('tags')\
+            .filter(status=Task.Status.STOPPED)\
+            .order_by('-end_time')
+            
+        if project_id:
+            tasks = tasks.filter(project_id=project_id)
+        if client_id:
+            tasks = tasks.filter(project__client_id=client_id)
+        if tag_id:
+            tasks = tasks.filter(tags__id=tag_id)
+        if from_date:
+            tasks = tasks.filter(end_time__date__gte=from_date)
+        if to_date:
+            tasks = tasks.filter(end_time__date__lte=to_date)
+            
+        tasks = tasks[:limit]
+        
+        data = []
+        for task in tasks:
+            data.append({
+                'id': task.id,
+                'title': task.name,
+                'project': {
+                    'id': task.project.id if task.project else None,
+                    'name': task.project.name if task.project else None
+                },
+                'client': {
+                    'id': task.project.client.id if task.project and task.project.client else None,
+                    'name': task.project.client.name if task.project and task.project.client else None
+                },
+                'start_time': task.start_time,
+                'end_time': task.end_time,
+                'duration_hours': task.duration_hours,
+                'tags': [
+                    {'id': tag.id, 'name': tag.name}
+                    for tag in task.tags.all()
+                ]
+            })
+            
+        return Response(data)
+
+
+class CalendarViewSet(viewsets.ViewSet):
+    """API endpoint for calendar view."""
+    permission_classes = [AllowAny]  # Temporary for development
+    
+    def list(self, request):
+        """Get tasks grouped by date."""
+        start_date = request.query_params.get('start')
+        end_date = request.query_params.get('end')
+        project_id = request.query_params.get('project_id')
+        client_id = request.query_params.get('client_id')
+        tag_id = request.query_params.get('tag_id')
+        
+        tasks = Task.objects.select_related('project', 'project__client')\
+            .prefetch_related('tags')
+            
+        # Apply filters
+        if start_date:
+            tasks = tasks.filter(Q(start_time__date__gte=start_date) | Q(end_time__date__gte=start_date))
+        if end_date:
+            tasks = tasks.filter(Q(start_time__date__lte=end_date) | Q(end_time__date__lte=end_date))
+        if project_id:
+            tasks = tasks.filter(project_id=project_id)
+        if client_id:
+            tasks = tasks.filter(project__client_id=client_id)
+        if tag_id:
+            tasks = tasks.filter(tags__id=tag_id)
+            
+        # Group tasks by date
+        result = {}
+        for task in tasks:
+            if task.start_time:
+                date_key = task.start_time.date().isoformat()
+            else:
+                date_key = 'unscheduled'
+                
+            if date_key not in result:
+                result[date_key] = []
+                
+            result[date_key].append({
+                'id': task.id,
+                'title': task.name,
+                'project': {
+                    'id': task.project.id if task.project else None,
+                    'name': task.project.name if task.project else None
+                },
+                'start_time': task.start_time,
+                'end_time': task.end_time,
+                'duration_hours': task.duration_hours,
+                'status': task.status
+            })
+            
+        return Response(result)
+
+
+class NotificationViewSet(viewsets.ViewSet):
+    """API endpoint for notifications."""
+    permission_classes = [AllowAny]  # Temporary for development
+    
+    def list(self, request):
+        """Get notifications."""
+        since = request.query_params.get('since')
+        notifications = []
+        
+        # Add long-running task warnings
+        long_running_tasks = Task.objects.filter(
+            status=Task.Status.ACTIVE,
+            start_time__lt=timezone.now() - timedelta(hours=4)  # Tasks running > 4 hours
+        )
+        
+        for task in long_running_tasks:
+            notifications.append({
+                'id': f'task-{task.id}-long',
+                'message': f"Task '{task.name}' has been running for more than 4 hours",
+                'type': 'warning',
+                'task_id': task.id,
+                'timestamp': timezone.now().isoformat()
+            })
+        
+        # Add static notifications (example)
+        notifications.extend([
+            {
+                'id': 'static-1',
+                'message': 'Project deadline tomorrow: Website Redesign',
+                'type': 'info',
+                'timestamp': timezone.now().isoformat()
+            },
+            {
+                'id': 'static-2',
+                'message': 'Weekly report is ready',
+                'type': 'info',
+                'timestamp': (timezone.now() - timedelta(hours=2)).isoformat()
+            }
+        ])
+        
+        # Filter by 'since' timestamp if provided
+        if since:
+            try:
+                since_dt = datetime.fromisoformat(since.replace('Z', '+00:00'))
+                notifications = [n for n in notifications if datetime.fromisoformat(n['timestamp'].replace('Z', '+00:00')) > since_dt]
+            except (ValueError, AttributeError):
+                pass
+                
+        return Response(notifications)
+
+
+from django.views.generic import TemplateView
+from django.contrib.auth.mixins import LoginRequiredMixin
+
+
+class DashboardView(LoginRequiredMixin, TemplateView):
+    """View for the main dashboard page."""
+    template_name = 'dashboard.html'
+    login_url = '/admin/login/'
+    
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        
+        # Get current date range for calendar (this week)
+        today = timezone.now().date()
+        start_date = today - timedelta(days=today.weekday())  # Start of week (Monday)
+        end_date = start_date + timedelta(days=6)  # End of week (Sunday)
+        
+        # Get calendar data
+        calendar_view = CalendarViewSet()
+        calendar_view.request = self.request
+        calendar_data = calendar_view.list(self.request).data
+        
+        # Get notifications
+        notifications_view = NotificationViewSet()
+        notifications_view.request = self.request
+        notifications_data = notifications_view.list(self.request).data
+        
+        # Add data to context
+        context.update({
+            'calendar_data': calendar_data,
+            'notifications': notifications_data,
+            'current_week_start': start_date,
+            'current_week_end': end_date,
+        })
+        
+        return context
